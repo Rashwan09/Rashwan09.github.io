@@ -873,7 +873,7 @@ function kpiTile(cls,ico,lbl,val,cur,prev,target,pending){
     <div class="kpi-sub">${sub}</div>${prog}</div>`;
 }
 function renderLeaderboard(range){
-  const _ever=new Set(DAILY.map(r=>r.n));const _lbn=activeAgents(range).slice();ROSTER.forEach(r=>{if(r.active&&!_ever.has(r.name)&&_lbn.indexOf(r.name)<0)_lbn.push(r.name);});const rows=_lbn.map(n=>({name:n,...aggregate(range,n)}));
+  const _lbn=activeAgents(range).slice();ROSTER.forEach(r=>{if(r.active&&_lbn.indexOf(r.name)<0)_lbn.push(r.name);});const rows=_lbn.map(n=>({name:n,...aggregate(range,n)}));
   // include all-time roster? only active-in-period for team ranking
   const mk=state.rankMetric;const key=mk==='revenue'?'rev':mk==='mtg'?'mtg':mk;
   rows.sort((a,b)=>b[key]-a[key] || b.rev-a.rev || b.deals-a.deals);
