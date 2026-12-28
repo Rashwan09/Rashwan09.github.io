@@ -1801,5 +1801,400 @@ document.addEventListener('click',function(e){
 try{ render(); }catch(err){ console.error('revamp render error',err); }
 
 </script>
+<script id="agent-reports">
+/* ══════════════════════ PER-AGENT PERFORMANCE REPORTS ══════════════════════
+   Appended module. Reuses the dashboard's data layer (aggregate, monthlySeries,
+   activeRoster, targets T, Chart.js) and the existing #rep-overlay print frame.
+   Survives sync: refresh_dashboard.py only rewrites the dash-data block.          */
+(function(){
+  if(window.__agentReports) return; window.__agentReports=true;
+
+  var CLR={navy:'#123a5e',blue:'#2f6fb0',bronze:'#c6952a',gold:'#b5842a',green:'#2f9e5b',
+           red:'#d1544d',ink:'#101828',sub:'#667085',grid:'#e9edf2',faint:'#98a2b3',pale:'#f6f8fb'};
+
+  /* ---------- small utils ---------- */
+  function num(v){return Math.round(v||0).toLocaleString('en-US');}
+  function money(v){ if(v==null)return '—'; if(typeof fAED==='function')return fAED(v); return 'AED '+num(v); }
+  function moneyFull(v){return v==null?'—':'AED '+num(v);}
+  function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
+  function rosterRole(name){var r=(typeof ROSTER!=='undefined')?ROSTER.find(function(x){return x.name===name;}):null;return (r&&r.role)?r.role:'Sales Agent';}
+
+  function fullRange(){
+    var ds=[];
+    if(typeof DAILY!=='undefined')DAILY.forEach(function(r){if(r.d)ds.push(r.d);});
+    if(typeof DEALS!=='undefined')DEALS.forEach(function(d){if(d.date)ds.push(d.date);});
+    ds.sort();
+    return {start:ds[0]||'2026-01-01', end:ds[ds.length-1]||'2026-12-31'};
+  }
+  function rosterActive(){
+    if(typeof activeRoster==='function')return activeRoster();
+    return (typeof ROSTER!=='undefined')?ROSTER.filter(function(r){return r.active;}).map(function(r){return r.name;}):[];
+  }
+  function peerAgents(range,exclude){
+    var act={}; activeAgents(range).forEach(function(n){act[n]=1;});
+    return rosterActive().filter(function(n){return act[n] && n!==exclude;});
+  }
+
+  /* ---------- compute a full-history profile for one agent ---------- */
+  function profile(name){
+    var range=fullRange();
+    var me=aggregate(range,name);
+    var months=1; if(typeof agentActiveMonths==='function')months=Math.max(1,agentActiveMonths(name,range));
+    var peers=peerAgents(range,name).map(function(n){
+      var a=aggregate(range,n); a.n=n; a.mo=(typeof agentActiveMonths==='function')?Math.max(1,agentActiveMonths(n,range)):1; return a;
+    });
+    function avg(k){ if(!peers.length)return 0; return peers.reduce(function(s,a){return s+a[k];},0)/peers.length; }
+    var team={calls:avg('calls'),mtg:avg('mtg'),deals:avg('deals'),rev:avg('rev')};
+    var sum=function(arr,k){return arr.reduce(function(s,a){return s+a[k];},0);};
+    var tCalls=sum(peers,'calls'),tMtg=sum(peers,'mtg'),tDeals=sum(peers,'deals');
+    var c2m=me.calls?me.mtg/me.calls:0, m2d=me.mtg?me.deals/me.mtg:0;
+    var teamC2M=tCalls?tMtg/tCalls:0, teamM2D=tMtg?tDeals/tMtg:0;
+    var all=peers.concat([{n:name,calls:me.calls,mtg:me.mtg,deals:me.deals,rev:me.rev}]);
+    function rank(k){ var s=all.slice().sort(function(a,b){return b[k]-a[k];}); for(var i=0;i<s.length;i++){if(s[i].n===name)return i+1;} return s.length; }
+    var ranks={calls:rank('calls'),mtg:rank('mtg'),deals:rank('deals'),rev:rank('rev')};
+    var pm={calls:me.calls/months,mtg:me.mtg/months,deals:me.deals/months,rev:me.rev/months};
+    var tgt={calls:(typeof T!=='undefined'?T.callsPerMonth:1500),mtg:(typeof T!=='undefined'?T.meetingsPerMonth:16),rev:(typeof T!=='undefined'?T.revenuePerMonth:1000000)};
+    var ms=(typeof monthlySeries==='function')?monthlySeries(name):{labels:[],calls:[],mtg:[],deals:[],rev:[]};
+    function trend(arr){
+      var nz=[]; (arr||[]).forEach(function(v){nz.push(v);});
+      var pts=nz.map(function(v,i){return {v:v,i:i};}).filter(function(o){return o.v>0;});
+      if(pts.length<2)return 0;
+      var half=Math.ceil(pts.length/2);
+      var earlyN=pts.length-half, lateN=half;
+      var early=pts.slice(0,earlyN).reduce(function(s,o){return s+o.v;},0)/Math.max(1,earlyN);
+      var late=pts.slice(-lateN).reduce(function(s,o){return s+o.v;},0)/lateN;
+      if(early===0)return late>0?1:0; return (late-early)/early;
+    }
+    var trends={calls:trend(ms.calls),mtg:trend(ms.mtg),rev:trend(ms.rev)};
+    var leads=(typeof latestLeads==='function')?latestLeads(name,range):null;
+    return {name:name,range:range,me:me,months:months,N:all.length,team:team,ranks:ranks,
+            c2m:c2m,m2d:m2d,teamC2M:teamC2M,teamM2D:teamM2D,pm:pm,tgt:tgt,ms:ms,trends:trends,leads:leads};
+  }
+
+  /* ---------- derive strengths / focus / recommendations ---------- */
+  function analyze(p){
+    var S=[],F=[],R=[];
+    var ratio=function(a,b){return b>0?a/b:(a>0?2:1);};
+    var LBL={calls:['Call volume','calls'],mtg:['Meetings booked','meetings'],rev:['Revenue','revenue']};
+    var inactive=(p.me.calls<10 && p.me.mtg<2 && p.me.deals===0);
+    if(inactive){
+      F.push({t:'Not yet ramping',d:'Little or no logged activity across the period — most likely newly onboarded or not yet active on the floor.'});
+      R.push({t:'Get on the board',d:'Set a first-week baseline: a daily call target and the first booked meetings. Pair with a top performer and shadow live calls on day one.'});
+      return {S:S,F:F,R:R,inactive:true};
+    }
+    ['calls','mtg','rev'].forEach(function(k){
+      var r=ratio(p.me[k],p.team[k]);
+      var vsT=p.tgt[k]?p.pm[k]/p.tgt[k]:null;
+      var lbl=LBL[k][0];
+      if(p.ranks[k]<=3 || r>=1.2 || (vsT!=null&&vsT>=1)){
+        S.push({t:lbl+' is a strength',
+          d:fmtK(k,p.me[k])+' total — '+(r>=1?Math.round((r-1)*100)+'% above':Math.round((1-r)*100)+'% below')+' team average, rank #'+p.ranks[k]+' of '+p.N+(vsT!=null?', '+Math.round(vsT*100)+'% of the monthly '+LBL[k][1]+' target':'')+'.'});
+      } else if(r<=0.7 || (vsT!=null&&vsT<0.6)){
+        F.push({t:lbl+' is low',
+          d:fmtK(k,p.me[k])+' total — '+Math.round((1-r)*100)+'% below team average'+(vsT!=null?', only '+Math.round(vsT*100)+'% of the monthly target':'')+'.'});
+      }
+    });
+    if(p.me.deals===0){ F.push({t:'No closes yet',d:'Activity logged but no closed deal in the period — the funnel is stalling at the final stage.'}); }
+    else if(p.ranks.deals<=3){ S.push({t:'Closing is a strength',d:p.me.deals+' deals closed — rank #'+p.ranks.deals+' of '+p.N+'.'}); }
+    if(p.me.calls>150){
+      var rc=ratio(p.c2m,p.teamC2M);
+      if(rc>=1.2) S.push({t:'Strong call → meeting conversion',d:(p.c2m*100).toFixed(1)+'% of calls become meetings vs '+(p.teamC2M*100).toFixed(1)+'% team — sharp qualification.'});
+      else if(rc<=0.7) F.push({t:'Calls aren\u2019t converting to meetings',d:'Only '+(p.c2m*100).toFixed(1)+'% of calls turn into meetings vs '+(p.teamC2M*100).toFixed(1)+'% team — high dialling, low yield.'});
+    }
+    if(p.me.mtg>=5){
+      var rm=ratio(p.m2d,p.teamM2D);
+      if(p.me.deals===0) F.push({t:'Meetings aren\u2019t closing',d:p.me.mtg+' meetings and no close — the gap is specifically at the deal stage.'});
+      else if(rm>=1.2) S.push({t:'Strong meeting → deal conversion',d:(p.m2d*100).toFixed(1)+'% of meetings close vs '+(p.teamM2D*100).toFixed(1)+'% team.'});
+      else if(rm<=0.7 && p.me.mtg>=8) F.push({t:'Low meeting → deal conversion',d:(p.m2d*100).toFixed(1)+'% of meetings close vs '+(p.teamM2D*100).toFixed(1)+'% team.'});
+    }
+    if(p.trends.calls>=0.25) S.push({t:'Call activity trending up',d:'Calls have climbed ~'+Math.round(p.trends.calls*100)+'% across the period — momentum building.'});
+    else if(p.trends.calls<=-0.25) F.push({t:'Call activity slipping',d:'Calls are down ~'+Math.round(-p.trends.calls*100)+'% from earlier in the period.'});
+    if(p.trends.rev>=0.25) S.push({t:'Revenue trending up',d:'Revenue has grown ~'+Math.round(p.trends.rev*100)+'% across the period.'});
+    else if(p.trends.rev<=-0.25) F.push({t:'Revenue slipping',d:'Revenue is down ~'+Math.round(-p.trends.rev*100)+'% from earlier in the period.'});
+
+    var has=function(t){return F.some(function(f){return f.t===t;});};
+    if(has('Calls aren\u2019t converting to meetings')) R.push({t:'Fix the call-to-meeting ask',d:'The volume is there, the yield isn\u2019t. Tighten the opening and qualification and make a direct meeting-ask on every qualified call. Review three recorded calls together this week.'});
+    if(has('Meetings aren\u2019t closing')||has('Low meeting \u2192 deal conversion')) R.push({t:'Sharpen the close',d:'Work discovery depth, objection handling and a clear ask. Role-play the top three objections and shadow a top closer on two live meetings.'});
+    if(has('Call volume is low')) R.push({t:'Lift daily activity',d:'Rebuild the top of the funnel — set a daily call target toward the '+num(p.tgt.calls)+'/mo pace and track it on the board every day.'});
+    if(has('No closes yet')) R.push({t:'Convert the pipeline',d:'Pick the three warmest live opportunities and build a dated action plan for each; pair on the next close.'});
+    if(p.trends.calls<=-0.25||p.trends.rev<=-0.25) R.push({t:'Reset the momentum',d:'Recent weeks have dipped — reset weekly targets, add daily check-ins and run a short accountability sprint.'});
+    if(!F.length) R.push({t:'Stretch the ceiling',d:'A consistent all-round performer — hand over stretch targets and premium accounts, and lean on them to mentor a newer agent.'});
+    if(!R.length) R.push({t:'Keep building',d:'Hold the activity pace and focus on moving live opportunities toward the close.'});
+    return {S:S,F:F,R:R,inactive:false};
+  }
+  function fmtK(k,v){ return k==='rev'?money(v):num(v); }
+
+  function statusFlag(p,a){
+    if(a.inactive) return {t:'Onboarding',c:CLR.faint};
+    if(a.F.length===0) return {t:'On Track — Top Performer',c:CLR.green};
+    if(p.me.deals===0 && p.me.calls<p.team.calls*0.7) return {t:'At Risk',c:CLR.red};
+    if(p.trends.rev<=-0.25 || p.trends.calls<=-0.25 || a.F.length>=3) return {t:'Needs a Push',c:CLR.bronze};
+    return {t:'Solid',c:CLR.green};
+  }
+
+  /* ---------- charts (print-safe: fixed size, no animation) ---------- */
+  var CHARTS=[];
+  function clearCharts(){ while(CHARTS.length){ try{CHARTS.pop().destroy();}catch(e){} } }
+  var labelPlugin={id:'vlab',afterDatasetsDraw:function(chart,args,opts){
+    var ctx=chart.ctx, horiz=opts&&opts.horiz, money=opts&&opts.money, suffix=(opts&&opts.suffix)||'';
+    chart.data.datasets.forEach(function(ds,di){
+      var meta=chart.getDatasetMeta(di);
+      meta.data.forEach(function(el,i){
+        var v=ds.data[i]; if(v==null)return;
+        var txt=money?(v>=1e6?(v/1e6).toFixed(1)+'M':v>=1e3?Math.round(v/1e3)+'K':Math.round(v)):(Math.round(v)+suffix);
+        ctx.save(); ctx.fillStyle=CLR.ink; ctx.font='600 9px -apple-system,Segoe UI,Roboto,sans-serif';
+        if(horiz){ctx.textAlign='left';ctx.textBaseline='middle';ctx.fillText(txt,el.x+5,el.y);}
+        else{ctx.textAlign='center';ctx.textBaseline='bottom';ctx.fillText(txt,el.x,el.y-3);}
+        ctx.restore();
+      });
+    });
+  }};
+  function mkChart(id,cfg){ var el=document.getElementById(id); if(!el||!window.Chart)return; try{var c=new Chart(el.getContext('2d'),cfg);CHARTS.push(c);return c;}catch(e){} }
+  function barCfg(labels,data,color,money){
+    return {type:'bar',plugins:[labelPlugin],
+      data:{labels:labels,datasets:[{data:data,backgroundColor:color,borderRadius:4,maxBarThickness:20}]},
+      options:{responsive:false,animation:false,devicePixelRatio:2,layout:{padding:{top:14}},
+        plugins:{legend:{display:false},tooltip:{enabled:false},vlab:{money:!!money}},
+        scales:{x:{grid:{display:false},ticks:{font:{size:9},color:CLR.sub}},
+                y:{display:false,beginAtZero:true,grace:'12%'}}}};
+  }
+  function vsTeamCfg(p){
+    var labels=['Calls','Meetings','Deals','Revenue'];
+    var vals=[p.team.calls?p.me.calls/p.team.calls*100:(p.me.calls?200:0),
+              p.team.mtg?p.me.mtg/p.team.mtg*100:(p.me.mtg?200:0),
+              p.team.deals?p.me.deals/p.team.deals*100:(p.me.deals?200:0),
+              p.team.rev?p.me.rev/p.team.rev*100:(p.me.rev?200:0)].map(function(v){return Math.round(v);});
+    var colors=vals.map(function(v){return v>=100?CLR.green:CLR.bronze;});
+    var ref100={id:'ref100',afterDraw:function(chart){var x=chart.scales.x.getPixelForValue(100),a=chart.chartArea,ctx=chart.ctx;
+      ctx.save();ctx.strokeStyle=CLR.faint;ctx.setLineDash([4,3]);ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(x,a.top);ctx.lineTo(x,a.bottom);ctx.stroke();ctx.restore();}};
+    return {type:'bar',plugins:[labelPlugin,ref100],
+      data:{labels:labels,datasets:[{data:vals,backgroundColor:colors,borderRadius:4,maxBarThickness:22}]},
+      options:{indexAxis:'y',responsive:false,animation:false,devicePixelRatio:2,layout:{padding:{right:46}},
+        plugins:{legend:{display:false},tooltip:{enabled:false},vlab:{horiz:true,suffix:'%'}},
+        scales:{x:{beginAtZero:true,grid:{color:CLR.grid},ticks:{font:{size:9},color:CLR.sub,callback:function(v){return v+'%';}},grace:'10%'},
+                y:{grid:{display:false},ticks:{font:{size:10.5,weight:'600'},color:CLR.ink}}}}};
+  }
+  function renderCharts(p,uid){
+    mkChart('ar-vs-'+uid, vsTeamCfg(p));
+    mkChart('ar-calls-'+uid, barCfg(p.ms.labels,p.ms.calls,CLR.blue,false));
+    mkChart('ar-rev-'+uid, barCfg(p.ms.labels,p.ms.rev,CLR.gold,true));
+  }
+
+  /* ---------- funnel (HTML/CSS; print-safe) ---------- */
+  function funnelHTML(p){
+    var stages=[['Calls',p.me.calls,CLR.navy],['Meetings',p.me.mtg,CLR.blue],['Deals',p.me.deals,CLR.green]];
+    var maxw=[100,64,34];
+    var rows=stages.map(function(s,i){
+      return '<div class="ar-fn-row"><span class="ar-fn-lbl">'+s[0]+'</span>'
+        +'<span class="ar-fn-bar" style="width:'+maxw[i]+'%;background:'+s[2]+'"></span>'
+        +'<span class="ar-fn-val">'+num(s[1])+'</span></div>';
+    }).join('');
+    var c1=p.me.calls?(p.me.mtg/p.me.calls*100).toFixed(1):'0.0';
+    var c2=p.me.mtg?(p.me.deals/p.me.mtg*100).toFixed(1):'0.0';
+    return '<div class="ar-funnel">'+rows
+      +'<div class="ar-fn-conv">Call→Meeting <b>'+c1+'%</b> &nbsp;·&nbsp; Meeting→Deal <b>'+c2+'%</b> '
+      +'<span class="ar-fn-note">(team '+(p.teamC2M*100).toFixed(1)+'% / '+(p.teamM2D*100).toFixed(1)+'%)</span></div></div>';
+  }
+
+  /* ---------- KPI snapshot tiles ---------- */
+  function kpiTiles(p){
+    function tile(lbl,val,sub){return '<div class="ar-k"><div class="l">'+lbl+'</div><div class="v">'+val+'</div><div class="d">'+sub+'</div></div>';}
+    var vsT=function(k){return p.tgt[k]?Math.round(p.pm[k]/p.tgt[k]*100)+'% of target':'';};
+    return '<div class="ar-kgrid">'
+      +tile('Calls',num(p.me.calls),'#'+p.ranks.calls+' of '+p.N+' · '+vsT('calls'))
+      +tile('Meetings',num(p.me.mtg),'#'+p.ranks.mtg+' of '+p.N+' · '+vsT('mtg'))
+      +tile('Deals',num(p.me.deals),'#'+p.ranks.deals+' of '+p.N)
+      +tile('Revenue',money(p.me.rev),'#'+p.ranks.rev+' of '+p.N+' · '+vsT('rev'))
+      +'</div>';
+  }
+
+  function listBlock(title,items,kind){
+    if(!items.length) return '';
+    var li=items.map(function(it){return '<li class="ar-'+kind+'"><b>'+esc(it.t)+'</b><span>'+esc(it.d)+'</span></li>';}).join('');
+    return '<div class="ar-h">'+title+'</div><ul class="ar-list">'+li+'</ul>';
+  }
+
+  function chartBlock(uid){
+    return '<div class="ar-h">Performance vs the team average</div>'
+      +'<div class="ar-sub">Each metric as a % of the team-average agent. Dashed line = 100% (on par with the team).</div>'
+      +'<canvas id="ar-vs-'+uid+'" width="770" height="150"></canvas>'
+      +'<div class="ar-h">Activity over time</div>'
+      +'<div class="ar-charts2"><div><div class="ar-ct">Calls per month</div><canvas id="ar-calls-'+uid+'" width="360" height="150"></canvas></div>'
+      +'<div><div class="ar-ct">Revenue per month</div><canvas id="ar-rev-'+uid+'" width="360" height="150"></canvas></div></div>';
+  }
+
+  /* ---------- report body (two modes) ---------- */
+  function headerHTML(p,mode){
+    var fd=function(d){return new Date(d).toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric'});};
+    var tag=mode==='coaching'
+      ?'<span class="ar-conf">CONFIDENTIAL · MANAGER ONLY</span>'
+      :'<span class="ar-share">Performance Review</span>';
+    return '<div class="rep-hh"><div class="rep-brand"><div class="p">PROVIDENT</div><div class="s">REAL ESTATE</div></div>'
+      +'<div class="rep-meta">Team Rashwan · Agent Report '+tag+'<br>'+fd(p.range.start)+' – '+fd(p.range.end)+'<br>Generated '+fd(new Date())+'</div></div>'
+      +'<div class="rep-title">'+esc(p.name)+'</div>'
+      +'<div class="rep-sub">'+esc(rosterRole(p.name))+' &nbsp;·&nbsp; '+(p.months)+' active month'+(p.months===1?'':'s')+' &nbsp;·&nbsp; full-history review</div>';
+  }
+
+  function bodyAgent(p,a,uid){
+    var head='<div class="ar-hero">You\u2019ve logged <b>'+num(p.me.calls)+'</b> calls, <b>'+num(p.me.mtg)+'</b> meetings and <b>'+p.me.deals+'</b> deal'+(p.me.deals===1?'':'s')+' for <b>'+money(p.me.rev)+'</b>. Here\u2019s where you\u2019re winning and where the next gains are.</div>';
+    return headerHTML(p,'agent')+head+kpiTiles(p)
+      +chartBlock(uid)
+      +'<div class="ar-h">The funnel</div>'+funnelHTML(p)
+      +listBlock('What you\u2019re doing well', a.S.length?a.S:[{t:'Showing up',d:'Keep building a consistent base of daily activity — it compounds.'}], 'good')
+      +listBlock('Where to focus next', a.F, 'focus')
+      +listBlock('Your game plan', a.R, 'rec')
+      +'<div class="rep-foot">Team Rashwan Command Dashboard · Provident Real Estate · A performance snapshot from your KPI activity &amp; deal ledger</div>';
+  }
+  function bodyCoaching(p,a,uid){
+    var f=statusFlag(p,a);
+    var band='<div class="ar-flag" style="background:'+f.c+'">'+esc(f.t)+'</div>';
+    var pctile=Math.round((1-(p.ranks.rev-1)/Math.max(1,p.N-1))*100);
+    var assess='<div class="ar-assess">Revenue rank <b>#'+p.ranks.rev+' of '+p.N+'</b> ('+pctile+'th percentile) · Calls #'+p.ranks.calls+' · Meetings #'+p.ranks.mtg+' · Deals #'+p.ranks.deals
+      +'. Conversion: call→meeting <b>'+(p.c2m*100).toFixed(1)+'%</b> (team '+(p.teamC2M*100).toFixed(1)+'%), meeting→deal <b>'+(p.m2d*100).toFixed(1)+'%</b> (team '+(p.teamM2D*100).toFixed(1)+'%).</div>';
+    return headerHTML(p,'coaching')+band+assess+kpiTiles(p)
+      +chartBlock(uid)
+      +'<div class="ar-h">The funnel — where it leaks</div>'+funnelHTML(p)
+      +listBlock('Strengths to leverage', a.S.length?a.S:[{t:'Limited signal',d:'Not enough activity yet to read strengths.'}], 'good')
+      +listBlock('Gaps — be direct in the 1:1', a.F.length?a.F:[{t:'No material gaps',d:'Performing at or above the team on every tracked metric.'}], 'focus')
+      +listBlock('Coaching plan — specific, measurable', a.R, 'rec')
+      +'<div class="rep-foot">CONFIDENTIAL — Manager use only. Do not share with the agent. Team Rashwan · Provident Real Estate.</div>';
+  }
+
+  /* ---------- overlay plumbing (reuse #rep-overlay for print CSS) ---------- */
+  function overlay(){
+    var ov=document.getElementById('rep-overlay');
+    if(!ov){ov=document.createElement('div');ov.id='rep-overlay';document.body.appendChild(ov);
+      ov.onclick=function(e){if(e.target===ov){ov.classList.remove('show');clearCharts();}};}
+    return ov;
+  }
+  var cur={name:null,mode:'agent'};
+  function renderOne(){
+    clearCharts();
+    var p=profile(cur.name), a=analyze(p), uid='x';
+    var body=cur.mode==='coaching'?bodyCoaching(p,a,uid):bodyAgent(p,a,uid);
+    var agents=peerAgents(fullRange(),null);
+    if(agents.indexOf(cur.name)<0)agents=[cur.name].concat(agents);
+    var sel='<select class="ar-pick" id="ar-agentpick">'+agents.map(function(n){return '<option'+(n===cur.name?' selected':'')+'>'+esc(n)+'</option>';}).join('')+'</select>';
+    var toggle='<div class="ar-seg"><button class="'+(cur.mode==='agent'?'on':'')+'" data-m="agent">Agent copy</button><button class="'+(cur.mode==='coaching'?'on':'')+'" data-m="coaching">Coaching copy</button></div>';
+    var ov=overlay();
+    ov.innerHTML='<div class="rep-paper"><div class="rep-bar"><div class="t">Agent Report</div>'
+      +'<div class="ar-ctrls">'+sel+toggle
+      +'<button class="rep-print" onclick="window.print()">🖨 Save as PDF</button>'
+      +'<button class="rep-close" onclick="document.getElementById(\'rep-overlay\').classList.remove(\'show\')">✕ Close</button></div></div>'
+      +'<div class="rep-body">'+body+'</div></div>';
+    ov.classList.add('show'); ov.scrollTop=0;
+    var pick=document.getElementById('ar-agentpick');
+    if(pick)pick.onchange=function(){cur.name=this.value;renderOne();};
+    ov.querySelectorAll('.ar-seg button').forEach(function(b){b.onclick=function(){cur.mode=b.dataset.m;renderOne();};});
+    renderCharts(p,uid);
+  }
+  function openAgent(name){
+    var list=peerAgents(fullRange(),null);
+    cur.name=name||list[0];
+    if(!cur.name){var o=overlay();o.innerHTML='<div class="rep-paper"><div class="rep-bar"><div class="t">Agent Report</div><div class="ar-ctrls"><button class="rep-close" onclick="document.getElementById(\'rep-overlay\').classList.remove(\'show\')">✕ Close</button></div></div><div class="rep-body" style="padding:34px;color:#667085">No active agents with logged activity to report on yet.</div></div>';o.classList.add('show');return;}
+    cur.mode='agent'; renderOne();
+  }
+
+  /* ---------- all-agents batch (one per page, agent copy) ---------- */
+  function openAll(){
+    clearCharts();
+    var agents=peerAgents(fullRange(),null);
+    var pages=agents.map(function(n,idx){
+      var p=profile(n),a=analyze(p),uid='b'+idx;
+      return '<div class="ar-page">'+bodyAgent(p,a,uid)+'</div>';
+    }).join('');
+    var ov=overlay();
+    ov.innerHTML='<div class="rep-paper"><div class="rep-bar"><div class="t">All Agent Reports · '+agents.length+' agents</div>'
+      +'<div class="ar-ctrls"><button class="rep-print" onclick="window.print()">🖨 Save all as PDF</button>'
+      +'<button class="rep-close" onclick="document.getElementById(\'rep-overlay\').classList.remove(\'show\')">✕ Close</button></div></div>'
+      +'<div class="rep-body">'+pages+'</div></div>';
+    ov.classList.add('show'); ov.scrollTop=0;
+    agents.forEach(function(n,idx){ renderCharts(profile(n),'b'+idx); });
+  }
+
+  /* ---------- styles ---------- */
+  var css=''
+    +'.ar-ctrls{display:flex;gap:8px;align-items:center;flex-wrap:wrap}'
+    +'.ar-pick{border:0;border-radius:8px;padding:6px 10px;font-family:var(--sans);font-weight:600;font-size:12.5px;background:#fff;color:#123a5e}'
+    +'.ar-seg{display:flex;background:rgba(255,255,255,.14);border-radius:8px;overflow:hidden}'
+    +'.ar-seg button{border:0;background:transparent;color:#fff;font-family:var(--sans);font-weight:600;font-size:12px;padding:7px 11px;cursor:pointer}'
+    +'.ar-seg button.on{background:#c6952a;color:#1a1400}'
+    +'.ar-hero{font-size:13.5px;line-height:1.6;color:#344054;background:'+CLR.pale+';border:1px solid #e4e9f0;border-radius:12px;padding:13px 16px;margin:4px 0 16px}'
+    +'.ar-hero b{color:#101828}'
+    +'.ar-flag{display:inline-block;color:#fff;font-weight:700;font-size:12px;letter-spacing:.5px;padding:6px 14px;border-radius:999px;margin:2px 0 12px}'
+    +'.ar-assess{font-size:12px;line-height:1.65;color:#475467;margin-bottom:16px}'
+    +'.ar-kgrid{display:grid;grid-template-columns:repeat(4,1fr);gap:11px;margin-bottom:8px}'
+    +'.ar-k{border:1px solid #e4e7ec;border-radius:12px;padding:12px 13px}'
+    +'.ar-k .l{font-size:9px;letter-spacing:1px;text-transform:uppercase;color:#667085;font-weight:600}'
+    +'.ar-k .v{font-size:20px;font-weight:700;color:#101828;margin-top:5px;line-height:1.05}'
+    +'.ar-k .d{font-size:9.5px;margin-top:5px;color:#98a2b3}'
+    +'.ar-h{font-size:13px;font-weight:700;color:#123a5e;margin:22px 0 4px;letter-spacing:.3px}'
+    +'.ar-sub{font-size:10.5px;color:#98a2b3;margin-bottom:8px}'
+    +'.ar-ct{font-size:10px;font-weight:600;color:#667085;text-transform:uppercase;letter-spacing:.6px;margin:6px 0 2px}'
+    +'.ar-charts2{display:grid;grid-template-columns:1fr 1fr;gap:18px}'
+    +'canvas[id^="ar-"]{max-width:100%}'
+    +'.ar-list{list-style:none;margin:6px 0 0;padding:0}'
+    +'.ar-list li{padding:9px 12px;border-radius:10px;margin-bottom:7px;font-size:12px;line-height:1.5}'
+    +'.ar-list li b{display:block;color:#101828;font-size:12.5px;margin-bottom:2px}'
+    +'.ar-list li span{color:#475467}'
+    +'.ar-good{background:#f0f8f3;border-left:3px solid '+CLR.green+'}'
+    +'.ar-focus{background:#fdf5ef;border-left:3px solid '+CLR.bronze+'}'
+    +'.ar-rec{background:#f4f7fb;border-left:3px solid '+CLR.navy+'}'
+    +'.ar-funnel{border:1px solid #e4e7ec;border-radius:12px;padding:14px 16px}'
+    +'.ar-fn-row{display:flex;align-items:center;gap:10px;margin:5px 0}'
+    +'.ar-fn-lbl{width:72px;font-size:11px;color:#667085;font-weight:600}'
+    +'.ar-fn-bar{height:16px;border-radius:5px;display:inline-block;min-width:8px}'
+    +'.ar-fn-val{font-size:12px;font-weight:700;color:#101828}'
+    +'.ar-fn-conv{margin-top:10px;padding-top:10px;border-top:1px solid #eef0f3;font-size:11.5px;color:#475467}'
+    +'.ar-fn-conv b{color:#123a5e}.ar-fn-note{color:#98a2b3}'
+    +'.ar-conf{display:inline-block;background:#d1544d;color:#fff;font-size:8px;font-weight:700;letter-spacing:1px;padding:2px 7px;border-radius:5px;margin-left:4px;vertical-align:middle}'
+    +'.ar-share{display:inline-block;background:#c6952a;color:#1a1400;font-size:8px;font-weight:700;letter-spacing:1px;padding:2px 7px;border-radius:5px;margin-left:4px;vertical-align:middle}'
+    +'@media print{.ar-ctrls{display:none!important}.ar-page{page-break-after:always}.ar-page:last-child{page-break-after:auto}'
+    +'*{-webkit-print-color-adjust:exact!important;print-color-adjust:exact!important}}';
+  var st=document.createElement('style'); st.textContent=css; document.head.appendChild(st);
+
+  /* ---------- wire into the existing Generate Report menu ---------- */
+  function wireMenu(){
+    var menu=document.getElementById('rep-menu'); if(!menu)return;
+    if(document.getElementById('ar-menu-sep'))return;
+    var sep=document.createElement('div'); sep.id='ar-menu-sep';
+    sep.style.cssText='border-top:1px solid #eef0f3;margin:5px 2px;padding-top:4px;font-size:9px;letter-spacing:1px;color:#98a2b3;font-weight:600;text-transform:uppercase;padding-left:10px';
+    sep.textContent='Per-agent';
+    menu.appendChild(sep);
+    var b1=document.createElement('button'); b1.textContent='👤 Individual agent…';
+    b1.onclick=function(e){e.stopPropagation();menu.classList.add('hidden');openAgent();};
+    var b2=document.createElement('button'); b2.textContent='👥 All agents';
+    b2.onclick=function(e){e.stopPropagation();menu.classList.add('hidden');openAll();};
+    menu.appendChild(b1); menu.appendChild(b2);
+  }
+
+  /* ---------- "Export Report" button inside the Individual view (best-effort) ---------- */
+  function hookIndividual(){
+    if(typeof renderIndividual!=='function')return;
+    var orig=renderIndividual;
+    renderIndividual=function(){
+      var r=orig.apply(this,arguments);
+      try{
+        var app=document.getElementById('app');
+        var sel=document.getElementById('agent-pick');
+        var name=sel&&sel.value;
+        if(app&&name){
+          var btn=document.createElement('button');
+          btn.textContent='📄 Export '+name+'\u2019s report';
+          btn.style.cssText='position:fixed;right:18px;bottom:18px;z-index:140;background:'+CLR.navy+';color:#fff;border:0;font-weight:600;font-size:13px;padding:11px 16px;border-radius:12px;box-shadow:0 10px 26px rgba(16,24,40,.28);cursor:pointer;font-family:var(--sans,sans-serif)';
+          btn.onclick=function(){openAgent(name);};
+          app.appendChild(btn);
+        }
+      }catch(e){}
+      return r;
+    };
+  }
+
+  function boot(){ wireMenu(); hookIndividual(); }
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',boot); else boot();
+  window.openAgentReport=openAgent; window.openAllAgentReports=openAll;
+})();
+
+</script>
 </body>
 </html>
