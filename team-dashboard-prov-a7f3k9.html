@@ -1809,8 +1809,13 @@ try{ render(); }catch(err){ console.error('revamp render error',err); }
 (function(){
   if(window.__agentReports) return; window.__agentReports=true;
 
-  var CLR={navy:'#123a5e',blue:'#2f6fb0',bronze:'#c6952a',gold:'#b5842a',green:'#2f9e5b',
-           red:'#d1544d',ink:'#101828',sub:'#667085',grid:'#e9edf2',faint:'#98a2b3',pale:'#f6f8fb'};
+  var CLR={navy:'#0a1f3c',navy2:'#123a66',blue:'#2e6be6',bronze:'#f5a623',gold:'#f5a623',gold2:'#ffc247',green:'#17b978',
+           teal:'#0fb5b5',red:'#ff5b6a',ink:'#0b1b36',sub:'#52617d',grid:'#e6ebf4',faint:'#8a96ad',pale:'#f3f6fb'};
+  /* 2027 team targets — the standard: 100 calls/day, 10 meetings/week, 1 deal/month (min AED 1.5M) */
+  var TGT2027={callsDay:100,callsWeek:500,callsMonth:2000,callsQtr:6000,callsYr:24000,
+               mtgDay:2,mtgWeek:10,mtgMonth:40,mtgQtr:120,mtgYr:480,
+               dealsMonth:1,dealsQtr:3,dealsYr:12,
+               revMonth:1500000,revQtr:4500000,revYr:18000000};
 
   /* ---------- small utils ---------- */
   function num(v){return Math.round(v||0).toLocaleString('en-US');}
@@ -1853,7 +1858,7 @@ try{ render(); }catch(err){ console.error('revamp render error',err); }
     function rank(k){ var s=all.slice().sort(function(a,b){return b[k]-a[k];}); for(var i=0;i<s.length;i++){if(s[i].n===name)return i+1;} return s.length; }
     var ranks={calls:rank('calls'),mtg:rank('mtg'),deals:rank('deals'),rev:rank('rev')};
     var pm={calls:me.calls/months,mtg:me.mtg/months,deals:me.deals/months,rev:me.rev/months};
-    var tgt={calls:(typeof T!=='undefined'?T.callsPerMonth:1500),mtg:(typeof T!=='undefined'?T.meetingsPerMonth:16),rev:(typeof T!=='undefined'?T.revenuePerMonth:1000000)};
+    var tgt={calls:TGT2027.callsMonth,mtg:TGT2027.mtgMonth,deals:TGT2027.dealsMonth,rev:TGT2027.revMonth};
     var ms=(typeof monthlySeries==='function')?monthlySeries(name):{labels:[],calls:[],mtg:[],deals:[],rev:[]};
     function trend(arr){
       var nz=[]; (arr||[]).forEach(function(v){nz.push(v);});
@@ -1950,13 +1955,22 @@ try{ render(); }catch(err){ console.error('revamp render error',err); }
     });
   }};
   function mkChart(id,cfg){ var el=document.getElementById(id); if(!el||!window.Chart)return; try{var c=new Chart(el.getContext('2d'),cfg);CHARTS.push(c);return c;}catch(e){} }
-  function barCfg(labels,data,color,money){
-    return {type:'bar',plugins:[labelPlugin],
+  function barCfg(labels,data,color,money,target){
+    var plugins=[labelPlugin];
+    if(target){ plugins.push({id:'tgtline',afterDraw:function(chart){
+      var sc=chart.scales.y; if(!sc)return; var y=sc.getPixelForValue(target);
+      var a=chart.chartArea,ctx=chart.ctx; if(y<a.top-1||y>a.bottom+1)return;
+      ctx.save();ctx.strokeStyle=CLR.red;ctx.setLineDash([4,3]);ctx.lineWidth=1;
+      ctx.beginPath();ctx.moveTo(a.left,y);ctx.lineTo(a.right,y);ctx.stroke();
+      ctx.fillStyle=CLR.red;ctx.font='700 8px -apple-system,Segoe UI,Roboto,sans-serif';
+      ctx.textAlign='left';ctx.textBaseline='bottom';ctx.fillText('target',a.left+2,y-1.5);ctx.restore();
+    }}); }
+    return {type:'bar',plugins:plugins,
       data:{labels:labels,datasets:[{data:data,backgroundColor:color,borderRadius:4,maxBarThickness:20}]},
       options:{responsive:false,animation:false,devicePixelRatio:2,layout:{padding:{top:14}},
         plugins:{legend:{display:false},tooltip:{enabled:false},vlab:{money:!!money}},
         scales:{x:{grid:{display:false},ticks:{font:{size:9},color:CLR.sub}},
-                y:{display:false,beginAtZero:true,grace:'12%'}}}};
+                y:{display:false,beginAtZero:true,grace:'12%',suggestedMax:target||undefined}}}};
   }
   function vsTeamCfg(p){
     var labels=['Calls','Meetings','Deals','Revenue'];
@@ -1976,8 +1990,8 @@ try{ render(); }catch(err){ console.error('revamp render error',err); }
   }
   function renderCharts(p,uid){
     mkChart('ar-vs-'+uid, vsTeamCfg(p));
-    mkChart('ar-calls-'+uid, barCfg(p.ms.labels,p.ms.calls,CLR.blue,false));
-    mkChart('ar-rev-'+uid, barCfg(p.ms.labels,p.ms.rev,CLR.gold,true));
+    mkChart('ar-calls-'+uid, barCfg(p.ms.labels,p.ms.calls,CLR.blue,false,p.tgt.calls));
+    mkChart('ar-rev-'+uid, barCfg(p.ms.labels,p.ms.rev,CLR.gold,true,p.tgt.rev));
   }
 
   /* ---------- funnel (HTML/CSS; print-safe) ---------- */
@@ -2008,6 +2022,29 @@ try{ render(); }catch(err){ console.error('revamp render error',err); }
       +'</div>';
   }
 
+  /* ---------- monthly KPI achievement vs 2027 target (binary red/green) ---------- */
+  function kpiMonthlyTable(p){
+    var L=p.ms.labels||[]; if(!L.length) return '';
+    var tg=p.tgt;
+    function cell(a,t,mny){
+      var pct=t?Math.round(a/t*100):0, met=(a>0&&a>=t);
+      var cc=a<=0?'ar-cell-zero':(met?'ar-cell-met':'ar-cell-miss');
+      var tc=a<=0?'ar-pz':(met?'ar-pg':'ar-pr');
+      return '<td class="'+cc+'"><span class="ar-pct '+tc+'">'+(a>0?pct+'%':'\u2014')+'</span><small>'+(mny?money(a):num(a))+'</small></td>';
+    }
+    var active=0, on={calls:0,mtg:0,deals:0,rev:0};
+    var rows=L.map(function(lb,i){
+      var c=p.ms.calls[i]||0,m=p.ms.mtg[i]||0,d=p.ms.deals[i]||0,r=p.ms.rev[i]||0;
+      if(c>0||m>0||d>0||r>0){active++; if(c>=tg.calls)on.calls++; if(m>=tg.mtg)on.mtg++; if(d>=tg.deals)on.deals++; if(r>=tg.rev)on.rev++;}
+      return '<tr><td class="ar-mn">'+esc(lb)+'</td>'+cell(c,tg.calls,false)+cell(m,tg.mtg,false)+cell(d,tg.deals,false)+cell(r,tg.rev,true)+'</tr>';
+    }).join('');
+    function okcol(n){return '<b class="'+(n>0?'ar-pg':'ar-pr')+'">'+n+'/'+active+'</b>';}
+    var sum='<div class="ar-ksum">Months on target &mdash; Calls '+okcol(on.calls)+' &nbsp;·&nbsp; Meetings '+okcol(on.mtg)+' &nbsp;·&nbsp; Deals '+okcol(on.deals)+' &nbsp;·&nbsp; Revenue '+okcol(on.rev)+'</div>';
+    return '<div class="ar-h">Monthly KPI achievement vs 2027 target</div>'
+      +'<div class="ar-sub">Monthly standard: '+num(tg.calls)+' calls &middot; '+num(tg.mtg)+' meetings &middot; '+tg.deals+' deal &middot; '+money(tg.rev)+'. &nbsp;<b style="color:#17b978">Green = target met</b> &nbsp;·&nbsp; <b style="color:#ff5b6a">Red = below target</b>.</div>'
+      +'<table class="ar-kpitbl"><thead><tr><th>Month</th><th>Calls</th><th>Meetings</th><th>Deals</th><th>Revenue</th></tr></thead><tbody>'+rows+'</tbody></table>'+sum;
+  }
+
   function listBlock(title,items,kind){
     if(!items.length) return '';
     var li=items.map(function(it){return '<li class="ar-'+kind+'"><b>'+esc(it.t)+'</b><span>'+esc(it.d)+'</span></li>';}).join('');
@@ -2019,8 +2056,8 @@ try{ render(); }catch(err){ console.error('revamp render error',err); }
       +'<div class="ar-sub">Each metric as a % of the team-average agent. Dashed line = 100% (on par with the team).</div>'
       +'<canvas id="ar-vs-'+uid+'" width="770" height="150"></canvas>'
       +'<div class="ar-h">Activity over time</div>'
-      +'<div class="ar-charts2"><div><div class="ar-ct">Calls per month</div><canvas id="ar-calls-'+uid+'" width="360" height="150"></canvas></div>'
-      +'<div><div class="ar-ct">Revenue per month</div><canvas id="ar-rev-'+uid+'" width="360" height="150"></canvas></div></div>';
+      +'<div class="ar-charts2"><div><div class="ar-ct">Calls per month · dashed = target</div><canvas id="ar-calls-'+uid+'" width="360" height="150"></canvas></div>'
+      +'<div><div class="ar-ct">Revenue per month · dashed = target</div><canvas id="ar-rev-'+uid+'" width="360" height="150"></canvas></div></div>';
   }
 
   /* ---------- report body (two modes) ---------- */
@@ -2033,38 +2070,52 @@ try{ render(); }catch(err){ console.error('revamp render error',err); }
   function headerHTML(p,mode){
     var fd=function(d){return new Date(d).toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric'});};
     var tag=mode==='coaching'
-      ?'<span class="ar-conf">CONFIDENTIAL · MANAGER ONLY</span>'
-      :'<span class="ar-share">Performance Review</span>';
-    return '<div class="rep-hh"><div class="rep-brand"><div class="p">PROVIDENT</div><div class="s">REAL ESTATE</div></div>'
-      +'<div class="rep-meta">Team Rashwan · Agent Report '+tag+'<br>'+fd(p.range.start)+' – '+fd(p.range.end)+'<br>Generated '+fd(new Date())+'</div></div>'
-      +'<div class="ar-namerow">'+agentPhoto(p.name)
-      +'<div class="ar-nameblock"><div class="rep-title">'+esc(p.name)+'</div>'
-      +'<div class="rep-sub">'+esc(rosterRole(p.name))+' &nbsp;·&nbsp; '+(p.months)+' active month'+(p.months===1?'':'s')+' &nbsp;·&nbsp; full-history review</div></div></div>';
+      ?'<span class="rh-tag conf">CONFIDENTIAL · MANAGER ONLY</span>'
+      :'<span class="rh-tag">Performance Review</span>';
+    return '<div class="rep-head"><div class="rh-brand"><div class="p">PROVIDENT</div><div class="s">REAL ESTATE</div></div>'
+      +'<div class="rh-div"></div>'
+      +'<div class="rh-ctx"><div class="k">TEAM RASHWAN</div><div class="t">Agent Report '+tag+'</div></div>'
+      +'<div class="rh-meta"><span class="dot"></span>Full-year review<br>'+fd(p.range.start)+' – '+fd(p.range.end)+'<br>Generated '+fd(new Date())+'</div></div>';
+  }
+  function pbar(frac,grad){ var w=Math.max(4,Math.min(100,Math.round((frac||0)*100))); return '<div class="rh-bar"><span style="width:'+w+'%;background:'+grad+'"></span></div>'; }
+  function heroCard(p,a,mode){
+    var GB='linear-gradient(90deg,#2e6be6,#5e92f0)',GT='linear-gradient(90deg,#0fb5b5,#5ef0e4)',
+        GG='linear-gradient(90deg,#f5a623,#ffc247)',GN='linear-gradient(90deg,#17b978,#2fe08f)';
+    function pc(k){var x=p.tgt[k]?Math.round(p.pm[k]/p.tgt[k]*100):0;return '<span class="'+(x>=100?'rh-ok':'rh-no')+'">'+x+'%</span> of target &middot; #'+p.ranks[k]+' of '+p.N;}
+    function stat(lbl,val,k,grad){return '<div class="rh-stat"><div class="l">'+lbl+'</div><div class="v">'+val+'</div>'
+      +pbar(p.tgt[k]?p.pm[k]/p.tgt[k]:0,grad)+'<div class="c">'+pc(k)+'</div></div>';}
+    var stats='<div class="rh-stats">'+stat('Calls',num(p.me.calls),'calls',GB)+stat('Meetings',num(p.me.mtg),'mtg',GT)
+      +stat('Deals',num(p.me.deals),'deals',GG)+stat('Revenue',money(p.me.rev),'rev',GN)+'</div>';
+    var badge=''; if(mode==='coaching'){var f=statusFlag(p,a); badge='<span class="rh-flag" style="background:'+f.c+'">'+esc(f.t)+'</span>';}
+    return '<div class="rep-hero"><div class="rh-top"><div class="rh-id">'+agentPhoto(p.name)
+      +'<div class="rh-who"><div class="nm">'+esc(p.name)+'</div><div class="ro">'+esc(rosterRole(p.name))+' &nbsp;·&nbsp; '+p.months+' active month'+(p.months===1?'':'s')+'</div>'+badge+'</div></div>'
+      +'<div class="rh-kick"><div class="v">'+p.me.deals+'</div><div class="l">deal'+(p.me.deals===1?'':'s')+' closed</div></div></div>'
+      +stats+'</div>';
   }
 
   function bodyAgent(p,a,uid){
-    var head='<div class="ar-hero">You\u2019ve logged <b>'+num(p.me.calls)+'</b> calls, <b>'+num(p.me.mtg)+'</b> meetings and <b>'+p.me.deals+'</b> deal'+(p.me.deals===1?'':'s')+' for <b>'+money(p.me.rev)+'</b>. Here\u2019s where you\u2019re winning and where the next gains are.</div>';
-    return headerHTML(p,'agent')+head+kpiTiles(p)
-      +chartBlock(uid)
-      +'<div class="ar-h">The funnel</div>'+funnelHTML(p)
-      +listBlock('What you\u2019re doing well', a.S.length?a.S:[{t:'Showing up',d:'Keep building a consistent base of daily activity — it compounds.'}], 'good')
-      +listBlock('Where to focus next', a.F, 'focus')
-      +listBlock('Your game plan', a.R, 'rec')
-      +'<div class="rep-foot">Team Rashwan Command Dashboard · Provident Real Estate · A performance snapshot from your KPI activity &amp; deal ledger</div>';
+    return '<div class="arv2">'+headerHTML(p,'agent')+heroCard(p,a,'agent')
+      +'<div class="rep-card">'+chartBlock(uid)+'</div>'
+      +'<div class="rep-card">'+kpiMonthlyTable(p)+'</div>'
+      +'<div class="rep-card"><div class="ar-h">The funnel</div>'+funnelHTML(p)+'</div>'
+      +'<div class="rep-card">'+listBlock('What you\u2019re doing well', a.S.length?a.S:[{t:'Showing up',d:'Keep building a consistent base of daily activity — it compounds.'}], 'good')+'</div>'
+      +(a.F.length?'<div class="rep-card">'+listBlock('Where to focus next', a.F, 'focus')+'</div>':'')
+      +'<div class="rep-card">'+listBlock('Your game plan', a.R, 'rec')+'</div>'
+      +'<div class="rep-foot">Team Rashwan Command Dashboard &middot; Provident Real Estate &middot; A performance snapshot from your KPI activity &amp; deal ledger</div></div>';
   }
   function bodyCoaching(p,a,uid){
-    var f=statusFlag(p,a);
-    var band='<div class="ar-flag" style="background:'+f.c+'">'+esc(f.t)+'</div>';
     var pctile=Math.round((1-(p.ranks.rev-1)/Math.max(1,p.N-1))*100);
-    var assess='<div class="ar-assess">Revenue rank <b>#'+p.ranks.rev+' of '+p.N+'</b> ('+pctile+'th percentile) · Calls #'+p.ranks.calls+' · Meetings #'+p.ranks.mtg+' · Deals #'+p.ranks.deals
-      +'. Conversion: call→meeting <b>'+(p.c2m*100).toFixed(1)+'%</b> (team '+(p.teamC2M*100).toFixed(1)+'%), meeting→deal <b>'+(p.m2d*100).toFixed(1)+'%</b> (team '+(p.teamM2D*100).toFixed(1)+'%).</div>';
-    return headerHTML(p,'coaching')+band+assess+kpiTiles(p)
-      +chartBlock(uid)
-      +'<div class="ar-h">The funnel — where it leaks</div>'+funnelHTML(p)
-      +listBlock('Strengths to leverage', a.S.length?a.S:[{t:'Limited signal',d:'Not enough activity yet to read strengths.'}], 'good')
-      +listBlock('Gaps — be direct in the 1:1', a.F.length?a.F:[{t:'No material gaps',d:'Performing at or above the team on every tracked metric.'}], 'focus')
-      +listBlock('Coaching plan — specific, measurable', a.R, 'rec')
-      +'<div class="rep-foot">CONFIDENTIAL — Manager use only. Do not share with the agent. Team Rashwan · Provident Real Estate.</div>';
+    var assess='<div class="ar-assess">Revenue rank <b>#'+p.ranks.rev+' of '+p.N+'</b> ('+pctile+'th percentile) &middot; Calls #'+p.ranks.calls+' &middot; Meetings #'+p.ranks.mtg+' &middot; Deals #'+p.ranks.deals
+      +'. Conversion: call&rarr;meeting <b>'+(p.c2m*100).toFixed(1)+'%</b> (team '+(p.teamC2M*100).toFixed(1)+'%), meeting&rarr;deal <b>'+(p.m2d*100).toFixed(1)+'%</b> (team '+(p.teamM2D*100).toFixed(1)+'%).</div>';
+    return '<div class="arv2">'+headerHTML(p,'coaching')+heroCard(p,a,'coaching')
+      +'<div class="rep-card">'+assess+'</div>'
+      +'<div class="rep-card">'+chartBlock(uid)+'</div>'
+      +'<div class="rep-card">'+kpiMonthlyTable(p)+'</div>'
+      +'<div class="rep-card"><div class="ar-h">The funnel — where it leaks</div>'+funnelHTML(p)+'</div>'
+      +'<div class="rep-card">'+listBlock('Strengths to leverage', a.S.length?a.S:[{t:'Limited signal',d:'Not enough activity yet to read strengths.'}], 'good')+'</div>'
+      +'<div class="rep-card">'+listBlock('Gaps — be direct in the 1:1', a.F.length?a.F:[{t:'No material gaps',d:'Performing at or above the team on every tracked metric.'}], 'focus')+'</div>'
+      +'<div class="rep-card">'+listBlock('Coaching plan — specific, measurable', a.R, 'rec')+'</div>'
+      +'<div class="rep-foot">CONFIDENTIAL — Manager use only. Do not share with the agent. Team Rashwan &middot; Provident Real Estate.</div></div>';
   }
 
   /* ---------- overlay plumbing (reuse #rep-overlay for print CSS) ---------- */
@@ -2084,7 +2135,7 @@ try{ render(); }catch(err){ console.error('revamp render error',err); }
     var sel='<select class="ar-pick" id="ar-agentpick">'+agents.map(function(n){return '<option'+(n===cur.name?' selected':'')+'>'+esc(n)+'</option>';}).join('')+'</select>';
     var toggle='<div class="ar-seg"><button class="'+(cur.mode==='agent'?'on':'')+'" data-m="agent">Agent copy</button><button class="'+(cur.mode==='coaching'?'on':'')+'" data-m="coaching">Coaching copy</button></div>';
     var ov=overlay();
-    ov.innerHTML='<div class="rep-paper"><div class="rep-bar"><div class="t">Agent Report</div>'
+    ov.innerHTML='<div class="rep-paper arpaper"><div class="rep-bar"><div class="t">Agent Report</div>'
       +'<div class="ar-ctrls">'+sel+toggle
       +'<button class="rep-print" onclick="window.print()">🖨 Save as PDF</button>'
       +'<button class="rep-close" onclick="document.getElementById(\'rep-overlay\').classList.remove(\'show\')">✕ Close</button></div></div>'
@@ -2111,7 +2162,7 @@ try{ render(); }catch(err){ console.error('revamp render error',err); }
       return '<div class="ar-page">'+bodyAgent(p,a,uid)+'</div>';
     }).join('');
     var ov=overlay();
-    ov.innerHTML='<div class="rep-paper"><div class="rep-bar"><div class="t">All Agent Reports · '+agents.length+' agents</div>'
+    ov.innerHTML='<div class="rep-paper arpaper"><div class="rep-bar"><div class="t">All Agent Reports · '+agents.length+' agents</div>'
       +'<div class="ar-ctrls"><button class="rep-print" onclick="window.print()">🖨 Save all as PDF</button>'
       +'<button class="rep-close" onclick="document.getElementById(\'rep-overlay\').classList.remove(\'show\')">✕ Close</button></div></div>'
       +'<div class="rep-body">'+pages+'</div></div>';
@@ -2121,47 +2172,83 @@ try{ render(); }catch(err){ console.error('revamp render error',err); }
 
   /* ---------- styles ---------- */
   var css=''
+    +'#rep-overlay .rep-paper.arpaper{background:#eef2f9}'
+    +'#rep-overlay .rep-paper.arpaper .rep-body{background:radial-gradient(900px 440px at 5% 0%,rgba(245,166,35,.08),transparent 55%),#eef2f9;padding:20px 22px}'
+    +'.arv2{font-family:var(--sans,"Space Grotesk",system-ui,-apple-system,Segoe UI,Roboto,sans-serif);color:#0b1b36;font-variant-numeric:tabular-nums}'
     +'.ar-ctrls{display:flex;gap:8px;align-items:center;flex-wrap:wrap}'
-    +'.ar-pick{border:0;border-radius:8px;padding:6px 10px;font-family:var(--sans);font-weight:600;font-size:12.5px;background:#fff;color:#123a5e}'
+    +'.ar-pick{border:0;border-radius:8px;padding:6px 10px;font-family:var(--sans);font-weight:600;font-size:12.5px;background:#fff;color:#0a1f3c}'
     +'.ar-seg{display:flex;background:rgba(255,255,255,.14);border-radius:8px;overflow:hidden}'
     +'.ar-seg button{border:0;background:transparent;color:#fff;font-family:var(--sans);font-weight:600;font-size:12px;padding:7px 11px;cursor:pointer}'
-    +'.ar-seg button.on{background:#c6952a;color:#1a1400}'
-    +'.ar-hero{font-size:13.5px;line-height:1.6;color:#344054;background:'+CLR.pale+';border:1px solid #e4e9f0;border-radius:12px;padding:13px 16px;margin:4px 0 16px}'
-    +'.ar-hero b{color:#101828}'
-    +'.ar-namerow{display:flex;align-items:center;gap:15px;margin-top:4px}'
-    +'.ar-namerow .rep-title{margin:0}.ar-nameblock{min-width:0}'
-    +'.ar-photo{width:74px;height:74px;border-radius:50%;overflow:hidden;flex:0 0 74px;border:2px solid #e8ebf0;box-shadow:0 2px 8px rgba(16,24,40,.1)}'
-    +'.ar-photo img{width:100%;height:100%;object-fit:cover;display:block}'
-    +'.ar-photo-ini{display:flex;align-items:center;justify-content:center;background:#123a5e;color:#fff;font-weight:700;font-size:25px}'
-    +'.ar-flag{display:inline-block;color:#fff;font-weight:700;font-size:12px;letter-spacing:.5px;padding:6px 14px;border-radius:999px;margin:2px 0 12px}'
-    +'.ar-assess{font-size:12px;line-height:1.65;color:#475467;margin-bottom:16px}'
-    +'.ar-kgrid{display:grid;grid-template-columns:repeat(4,1fr);gap:11px;margin-bottom:8px}'
-    +'.ar-k{border:1px solid #e4e7ec;border-radius:12px;padding:12px 13px}'
-    +'.ar-k .l{font-size:9px;letter-spacing:1px;text-transform:uppercase;color:#667085;font-weight:600}'
-    +'.ar-k .v{font-size:20px;font-weight:700;color:#101828;margin-top:5px;line-height:1.05}'
-    +'.ar-k .d{font-size:9.5px;margin-top:5px;color:#98a2b3}'
-    +'.ar-h{font-size:13px;font-weight:700;color:#123a5e;margin:22px 0 4px;letter-spacing:.3px}'
-    +'.ar-sub{font-size:10.5px;color:#98a2b3;margin-bottom:8px}'
-    +'.ar-ct{font-size:10px;font-weight:600;color:#667085;text-transform:uppercase;letter-spacing:.6px;margin:6px 0 2px}'
-    +'.ar-charts2{display:grid;grid-template-columns:1fr 1fr;gap:18px}'
-    +'canvas[id^="ar-"]{max-width:100%}'
+    +'.ar-seg button.on{background:#f5a623;color:#2a1d00}'
+    +'.rep-head{display:flex;align-items:center;gap:15px;background:#fff;border:1px solid #e6ebf4;border-radius:16px;box-shadow:0 10px 30px rgba(16,34,68,.08);padding:14px 20px;margin-bottom:15px}'
+    +'.rh-brand .p{font-size:18px;font-weight:700;letter-spacing:1px;color:#0a1f3c;line-height:1}'
+    +'.rh-brand .s{font-size:8px;font-weight:600;letter-spacing:3px;color:#f5a623;margin-top:2px}'
+    +'.rh-div{width:1px;align-self:stretch;background:#e6ebf4}'
+    +'.rh-ctx .k{font-size:9px;font-weight:600;letter-spacing:2.5px;color:#f5a623}'
+    +'.rh-ctx .t{font-size:15px;font-weight:700;color:#0b1b36;margin-top:2px}'
+    +'.rh-meta{margin-left:auto;text-align:right;font-size:10px;color:#52617d;line-height:1.55}'
+    +'.rh-meta .dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:#17b978;margin-right:5px;vertical-align:middle}'
+    +'.rh-tag{display:inline-block;font-size:8px;font-weight:700;letter-spacing:.8px;padding:2px 7px;border-radius:5px;background:#f5a623;color:#3a2a00;margin-left:7px;vertical-align:middle}'
+    +'.rh-tag.conf{background:#ff5b6a;color:#fff}'
+    +'.rep-hero{position:relative;overflow:hidden;border-radius:18px;padding:19px 22px;margin-bottom:15px;color:#fff;background:radial-gradient(520px 260px at 92% -30%,rgba(245,166,35,.28),transparent 60%),radial-gradient(420px 220px at 8% 130%,rgba(15,181,181,.22),transparent 60%),linear-gradient(125deg,#0a1f3c 0%,#123a66 52%,#1d2f6b 100%);box-shadow:0 18px 48px rgba(16,34,68,.16)}'
+    +'.rh-top{display:flex;justify-content:space-between;align-items:flex-start;gap:16px}'
+    +'.rh-id{display:flex;align-items:center;gap:14px}'
+    +'.rh-who .nm{font-size:21px;font-weight:700;color:#fff;line-height:1.1}'
+    +'.rh-who .ro{font-size:11px;color:rgba(255,255,255,.66);margin-top:3px}'
+    +'.rh-flag{display:inline-block;margin-top:8px;color:#fff;font-size:9.5px;font-weight:700;letter-spacing:.4px;padding:3px 10px;border-radius:99px}'
+    +'.rh-kick{text-align:right;flex:0 0 auto}'
+    +'.rh-kick .v{font-size:30px;font-weight:700;color:#ffc247;line-height:1}'
+    +'.rh-kick .l{font-size:9.5px;color:rgba(255,255,255,.6);letter-spacing:.3px;margin-top:3px;text-transform:uppercase}'
+    +'.rh-stats{display:grid;grid-template-columns:repeat(4,1fr);gap:11px;margin-top:16px}'
+    +'.rh-stat{background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.1);border-radius:14px;padding:12px 13px}'
+    +'.rh-stat .l{font-size:9px;letter-spacing:1.2px;text-transform:uppercase;color:rgba(255,255,255,.6);font-weight:600}'
+    +'.rh-stat .v{font-size:21px;font-weight:700;color:#fff;margin:5px 0 9px;line-height:1}'
+    +'.rh-bar{height:6px;border-radius:99px;background:rgba(255,255,255,.15);overflow:hidden}'
+    +'.rh-bar span{display:block;height:100%;border-radius:99px}'
+    +'.rh-stat .c{font-size:8.5px;color:rgba(255,255,255,.62);margin-top:7px;font-weight:500}'
+    +'.rh-ok{color:#43e59a;font-weight:700}.rh-no{color:#ff8f9b;font-weight:700}'
+    +'.arv2 .ar-photo{width:64px;height:64px;border-radius:50%;overflow:hidden;flex:0 0 64px;border:2.5px solid #f5a623;box-shadow:0 0 0 4px rgba(245,166,35,.16)}'
+    +'.arv2 .ar-photo img{width:100%;height:100%;object-fit:cover;display:block}'
+    +'.arv2 .ar-photo-ini{display:flex;align-items:center;justify-content:center;background:#123a66;color:#fff;font-weight:700;font-size:22px}'
+    +'.rep-card{background:#fff;border:1px solid #e6ebf4;border-radius:16px;box-shadow:0 10px 30px rgba(16,34,68,.08);padding:16px 18px;margin-bottom:14px}'
+    +'.arv2 .ar-h{font-size:13px;font-weight:700;color:#0b1b36;margin:0 0 4px;letter-spacing:.2px}'
+    +'.arv2 canvas+.ar-h{margin-top:18px}'
+    +'.arv2 .ar-sub{font-size:10.5px;color:#8a96ad;margin-bottom:8px}'
+    +'.arv2 .ar-ct{font-size:9.5px;font-weight:600;color:#52617d;text-transform:uppercase;letter-spacing:.6px;margin:4px 0 2px}'
+    +'.arv2 .ar-charts2{display:grid;grid-template-columns:1fr 1fr;gap:18px}'
+    +'.arv2 canvas[id^="ar-"]{max-width:100%}'
+    +'.ar-assess{font-size:12px;line-height:1.65;color:#52617d;margin:0}'
+    +'.ar-assess b{color:#0a1f3c}'
+    +'.ar-kpitbl{width:100%;border-collapse:collapse;margin-top:4px}'
+    +'.ar-kpitbl th{font-size:9px;letter-spacing:.5px;text-transform:uppercase;color:#8a96ad;font-weight:700;text-align:center;padding:6px 4px;border-bottom:1.5px solid #e6ebf4}'
+    +'.ar-kpitbl th:first-child{text-align:left}'
+    +'.ar-kpitbl td{padding:7px 4px;text-align:center;border-bottom:1px solid #eff3f9}'
+    +'.ar-kpitbl td.ar-mn{text-align:left;font-size:11px;font-weight:600;color:#0b1b36}'
+    +'.ar-pct{display:block;font-size:12.5px;font-weight:700;line-height:1.1}'
+    +'.ar-kpitbl small{display:block;font-size:9px;color:#8a96ad;margin-top:1px;font-weight:500}'
+    +'.ar-pg{color:#17b978}.ar-pa{color:#f5a623}.ar-pr{color:#ff5b6a}.ar-pz{color:#c3ccd9}'
+    +'.ar-cell-met{background:#e3f8ee}.ar-cell-miss{background:#ffeef0}.ar-cell-zero{background:transparent}'
+    +'.ar-kpitbl td.ar-cell-met,.ar-kpitbl td.ar-cell-miss{border-bottom:2px solid #fff}'
+    +'.ar-ksum{font-size:10.5px;color:#52617d;margin:11px 0 0;padding:9px 13px;background:#f3f6fb;border:1px solid #eff3f9;border-radius:10px}'
+    +'.ar-ksum b{color:#0a1f3c}'
     +'.ar-list{list-style:none;margin:6px 0 0;padding:0}'
-    +'.ar-list li{padding:9px 12px;border-radius:10px;margin-bottom:7px;font-size:12px;line-height:1.5}'
-    +'.ar-list li b{display:block;color:#101828;font-size:12.5px;margin-bottom:2px}'
-    +'.ar-list li span{color:#475467}'
-    +'.ar-good{background:#f0f8f3;border-left:3px solid '+CLR.green+'}'
-    +'.ar-focus{background:#fdf5ef;border-left:3px solid '+CLR.bronze+'}'
-    +'.ar-rec{background:#f4f7fb;border-left:3px solid '+CLR.navy+'}'
-    +'.ar-funnel{border:1px solid #e4e7ec;border-radius:12px;padding:14px 16px}'
-    +'.ar-fn-row{display:flex;align-items:center;gap:10px;margin:5px 0}'
-    +'.ar-fn-lbl{width:72px;font-size:11px;color:#667085;font-weight:600}'
-    +'.ar-fn-bar{height:16px;border-radius:5px;display:inline-block;min-width:8px}'
-    +'.ar-fn-val{font-size:12px;font-weight:700;color:#101828}'
-    +'.ar-fn-conv{margin-top:10px;padding-top:10px;border-top:1px solid #eef0f3;font-size:11.5px;color:#475467}'
-    +'.ar-fn-conv b{color:#123a5e}.ar-fn-note{color:#98a2b3}'
-    +'.ar-conf{display:inline-block;background:#d1544d;color:#fff;font-size:8px;font-weight:700;letter-spacing:1px;padding:2px 7px;border-radius:5px;margin-left:4px;vertical-align:middle}'
-    +'.ar-share{display:inline-block;background:#c6952a;color:#1a1400;font-size:8px;font-weight:700;letter-spacing:1px;padding:2px 7px;border-radius:5px;margin-left:4px;vertical-align:middle}'
+    +'.ar-list li{padding:10px 13px;border-radius:11px;margin-bottom:8px;font-size:12px;line-height:1.5}'
+    +'.ar-list li:last-child{margin-bottom:0}'
+    +'.ar-list li b{display:block;color:#0b1b36;font-size:12.5px;margin-bottom:2px}'
+    +'.ar-list li span{color:#52617d}'
+    +'.ar-good{background:#eafaf2;border-left:3px solid #17b978}'
+    +'.ar-focus{background:#fff6e9;border-left:3px solid #f5a623}'
+    +'.ar-rec{background:#eef3fd;border-left:3px solid #2e6be6}'
+    +'.ar-funnel{margin-top:2px}'
+    +'.ar-fn-row{display:flex;align-items:center;gap:10px;margin:6px 0}'
+    +'.ar-fn-lbl{width:72px;font-size:11px;color:#52617d;font-weight:600}'
+    +'.ar-fn-bar{height:16px;border-radius:6px;display:inline-block;min-width:8px}'
+    +'.ar-fn-val{font-size:12px;font-weight:700;color:#0b1b36}'
+    +'.ar-fn-conv{margin-top:11px;padding-top:10px;border-top:1px solid #eff3f9;font-size:11.5px;color:#52617d}'
+    +'.ar-fn-conv b{color:#0a1f3c}.ar-fn-note{color:#8a96ad}'
+    +'.arv2 .rep-foot{font-size:9.5px;color:#8a96ad;text-align:center;margin-top:2px;padding:4px}'
     +'@media print{.ar-ctrls{display:none!important}.ar-page{page-break-after:always}.ar-page:last-child{page-break-after:auto}'
+    +'.rep-card,.rep-hero,.rep-head{break-inside:avoid;page-break-inside:avoid}'
     +'*{-webkit-print-color-adjust:exact!important;print-color-adjust:exact!important}}';
   var st=document.createElement('style'); st.textContent=css; document.head.appendChild(st);
 
