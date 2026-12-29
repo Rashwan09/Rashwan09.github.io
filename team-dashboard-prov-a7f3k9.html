@@ -2024,6 +2024,12 @@ try{ render(); }catch(err){ console.error('revamp render error',err); }
   }
 
   /* ---------- report body (two modes) ---------- */
+  function agentPhoto(name){
+    var src=(typeof PHOTOS!=='undefined'&&PHOTOS[name])?PHOTOS[name]:null;
+    if(src) return '<div class="ar-photo"><img src="'+src+'" alt="'+esc(name)+'"></div>';
+    var ini=(name||'?').trim().split(/\s+/).map(function(w){return w[0]||'';}).slice(0,2).join('').toUpperCase();
+    return '<div class="ar-photo ar-photo-ini">'+esc(ini)+'</div>';
+  }
   function headerHTML(p,mode){
     var fd=function(d){return new Date(d).toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric'});};
     var tag=mode==='coaching'
@@ -2031,8 +2037,9 @@ try{ render(); }catch(err){ console.error('revamp render error',err); }
       :'<span class="ar-share">Performance Review</span>';
     return '<div class="rep-hh"><div class="rep-brand"><div class="p">PROVIDENT</div><div class="s">REAL ESTATE</div></div>'
       +'<div class="rep-meta">Team Rashwan · Agent Report '+tag+'<br>'+fd(p.range.start)+' – '+fd(p.range.end)+'<br>Generated '+fd(new Date())+'</div></div>'
-      +'<div class="rep-title">'+esc(p.name)+'</div>'
-      +'<div class="rep-sub">'+esc(rosterRole(p.name))+' &nbsp;·&nbsp; '+(p.months)+' active month'+(p.months===1?'':'s')+' &nbsp;·&nbsp; full-history review</div>';
+      +'<div class="ar-namerow">'+agentPhoto(p.name)
+      +'<div class="ar-nameblock"><div class="rep-title">'+esc(p.name)+'</div>'
+      +'<div class="rep-sub">'+esc(rosterRole(p.name))+' &nbsp;·&nbsp; '+(p.months)+' active month'+(p.months===1?'':'s')+' &nbsp;·&nbsp; full-history review</div></div></div>';
   }
 
   function bodyAgent(p,a,uid){
@@ -2121,6 +2128,11 @@ try{ render(); }catch(err){ console.error('revamp render error',err); }
     +'.ar-seg button.on{background:#c6952a;color:#1a1400}'
     +'.ar-hero{font-size:13.5px;line-height:1.6;color:#344054;background:'+CLR.pale+';border:1px solid #e4e9f0;border-radius:12px;padding:13px 16px;margin:4px 0 16px}'
     +'.ar-hero b{color:#101828}'
+    +'.ar-namerow{display:flex;align-items:center;gap:15px;margin-top:4px}'
+    +'.ar-namerow .rep-title{margin:0}.ar-nameblock{min-width:0}'
+    +'.ar-photo{width:74px;height:74px;border-radius:50%;overflow:hidden;flex:0 0 74px;border:2px solid #e8ebf0;box-shadow:0 2px 8px rgba(16,24,40,.1)}'
+    +'.ar-photo img{width:100%;height:100%;object-fit:cover;display:block}'
+    +'.ar-photo-ini{display:flex;align-items:center;justify-content:center;background:#123a5e;color:#fff;font-weight:700;font-size:25px}'
     +'.ar-flag{display:inline-block;color:#fff;font-weight:700;font-size:12px;letter-spacing:.5px;padding:6px 14px;border-radius:999px;margin:2px 0 12px}'
     +'.ar-assess{font-size:12px;line-height:1.65;color:#475467;margin-bottom:16px}'
     +'.ar-kgrid{display:grid;grid-template-columns:repeat(4,1fr);gap:11px;margin-bottom:8px}'
